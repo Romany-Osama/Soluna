@@ -1837,3 +1837,45 @@ it("aborts the in-flight audio prefetch when the next song is played (PR 2)", as
   // Let the held prefetch settle so nothing is left pending.
   await act(async () => prefetchAudio.resolve(undefined));
 });
+
+it("keeps --soluna-topbar-height in sync with the measured header height (blur strip)", async () => {
+  // jsdom has no ResizeObserver and no layout (getBoundingClientRect is 0),
+  // so the effect's measurement is driven by a mocked observer + rect here.
+  // Before the fix no code sets the variable at all, so this fails there.
+  const callbacks: Array<() => void> = [];
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  class MockResizeObserver {
+    constructor(callback: () => void) {
+      callbacks.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  const { default: App } = await import("./App");
+  try {
+    await act(async () => {
+      render(<App />);
+    });
+    const header = document.querySelector(".topbar") as HTMLElement;
+    expect(header).not.toBeNull();
+    // Desktop header: the variable follows the measured 72px.
+    let measuredHeight = 72;
+    header.getBoundingClientRect = () => ({ height: measuredHeight }) as unknown as DOMRect;
+    expect(callbacks.length).toBeGreaterThan(0);
+    await act(async () => {
+      callbacks[0]();
+    });
+    expect(document.documentElement.style.getPropertyValue("--soluna-topbar-height")).toBe("72px");
+    // Narrow width: the header grows to 128px and the variable follows on resize.
+    measuredHeight = 128;
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(document.documentElement.style.getPropertyValue("--soluna-topbar-height")).toBe("128px");
+  } finally {
+    globalThis.ResizeObserver = OriginalResizeObserver;
+    document.documentElement.style.removeProperty("--soluna-topbar-height");
+  }
+});

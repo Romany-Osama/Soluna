@@ -5,6 +5,7 @@ import { isIpcErrorCode } from "./lib/ipcError";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { invokeApp as invoke } from "./ipc/bindings";
 import { taskbarInvoke } from "./lib/taskbar";
+import { useTopbarHeight } from "./lib/topbarHeight";
 import "./App.css";
 import { WindowControls } from "./components/WindowControls";
 import { AppSidebar } from "./components/AppSidebar";
@@ -179,6 +180,11 @@ function App() {
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  // Measured at runtime (see useTopbarHeight in ./lib/topbarHeight): the
+  // expanded player overlay starts at --soluna-topbar-height, so the variable
+  // has to follow the real header height instead of a stale constant.
+  const topbarRef = useRef<HTMLElement>(null);
+  useTopbarHeight(topbarRef);
   const playQueueIndexRef = useRef<(index: number) => void>(() => undefined);
   // Next-song lyrics prefetch (PR 1): one background `fetch_lyrics` at a time,
   // aborted on the next play or queue clear; never touches lyrics UI state.
@@ -2554,7 +2560,7 @@ function App() {
       />
 
       <main className="main-area" data-route={routePath(currentRoute)}>
-        <header className="topbar" data-tauri-drag-region>
+        <header ref={topbarRef} className="topbar" data-tauri-drag-region>
           <div className="topbar-title">
             <div>
               {/* The sidebar already says "Soluna / Desktop" when expanded, so
