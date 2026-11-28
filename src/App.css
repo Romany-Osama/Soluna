@@ -2078,27 +2078,19 @@ h2 {
   }
 }
 /* Mid-song gap ring (Meld's IntervalIndicator, reimplemented for the DOM):
-   the row holds the 80px wavy progress ring, centred in the lyrics list,
-   and fades in over 200ms as Meld's does. */
+   the row holds the 36px wavy progress ring in a 72px row, centred in the
+   lyrics list. The row's height and opacity are driven by the GapRing
+   rAF loop (200ms push on entry, collapse on exit) — no CSS animation. */
 .lyrics-gap-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 120px;
-  padding: 24px 16px;
-  animation: lyrics-gap-fade 200ms ease-in;
+  height: 72px;
+  overflow: hidden;
 }
-.lyrics-gap-row .gap-ring {
+.lyrics-gap-row svg {
   flex-shrink: 0;
   display: block;
-}
-@keyframes lyrics-gap-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 .full-player-panel {
   position: relative;
