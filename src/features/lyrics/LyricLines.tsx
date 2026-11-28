@@ -135,7 +135,14 @@ export function LyricLines({
                   line.text
                 )}
               </button>
-              {gap?.index === index ? <GapRing progress={gap.progress} /> : null}
+              {gap?.index === index ? (
+                <GapRing
+                  gapStartMs={gap.gapStartMs}
+                  gapEndMs={gap.gapEndMs}
+                  audioRef={audioRef}
+                  playbackSeconds={playbackSeconds}
+                />
+              ) : null}
             </Fragment>
           );
         })}

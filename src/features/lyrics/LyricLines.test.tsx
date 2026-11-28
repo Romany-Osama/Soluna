@@ -249,14 +249,14 @@ function renderGapLines(props: { playbackSeconds?: number; activeLyricIndex?: nu
 }
 
 describe("LyricLines gap ring", () => {
-  const ring = () => document.querySelector(".lyrics-gap-row .gap-ring");
+  const ring = () => document.querySelector(".lyrics-gap-row svg");
 
-  it("shows the ring 50% filled at 17s in the 12s -> 22s gap", () => {
+  it("shows the ring 53% filled at 17s in the 12s -> 22s gap", () => {
     renderGapLines();
     expect(ring()).not.toBeNull();
-    expect(ring()?.getAttribute("data-fill")).toBe("0.50");
-    expect(ring()?.getAttribute("data-waves")).toBe("10");
-    expect(ring()?.getAttribute("data-amplitude")).toBe("2");
+    // Fill reaches 1.0 at gapEnd - 650ms, so at 17s it is 5000/9350.
+    expect(ring()?.getAttribute("data-fill")).toBe("0.53");
+    expect(ring()?.getAttribute("data-phase")).toBe("filling");
     // In-flow, right after the active (last sung) line.
     const row = document.querySelector(".lyrics-gap-row");
     const prev = row?.previousElementSibling;
@@ -269,8 +269,24 @@ describe("LyricLines gap ring", () => {
     expect(ring()).toBeNull();
   });
 
-  it("hides the ring after gapEnd - 650ms", () => {
+  it("keeps the ring while holding the bright full circle", () => {
+    // Fill ends at 21.35s; the ring holds the bright full circle for
+    // 200ms, so it is still mounted at 21.5s.
     renderGapLines({ playbackSeconds: 21.5 });
+    expect(ring()).not.toBeNull();
+    expect(ring()?.getAttribute("data-phase")).toBe("holding");
+  });
+
+  it("keeps the ring while fading out", () => {
+    // After the 200ms hold the ring fades out over 200ms, so it is still
+    // mounted at 21.7s.
+    renderGapLines({ playbackSeconds: 21.7 });
+    expect(ring()).not.toBeNull();
+    expect(ring()?.getAttribute("data-phase")).toBe("fading");
+  });
+
+  it("hides the ring after the hold and fade", () => {
+    renderGapLines({ playbackSeconds: 21.8 });
     expect(ring()).toBeNull();
   });
 
@@ -287,6 +303,18 @@ describe("LyricLines gap ring", () => {
   it("shows no ring when the gap is 4000ms or less", () => {
     // The two-line fixture has a 2375ms gap: nothing to fill.
     renderLines({ playbackSeconds: 10.1 });
+    expect(ring()).toBeNull();
+  });
+
+  it("shows no ring for a wordless line followed by a >4s gap", () => {
+    // A wordless line cannot prove the singing stopped, so it gets no
+    // ring — the old code fell back to the line's start and showed the
+    // ring while the line was still sung.
+    const wordlessGapLines: LyricsPayload["lines"] = [
+      { timeMs: 8000, text: "a" },
+      { timeMs: 22000, text: "b" },
+    ];
+    renderLines({ lines: wordlessGapLines, playbackSeconds: 15 });
     expect(ring()).toBeNull();
   });
 });
