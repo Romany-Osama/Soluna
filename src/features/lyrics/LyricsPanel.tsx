@@ -124,7 +124,6 @@ export function LyricsPanel({
                   <LyricLines
                     lines={lyrics.data.lines}
                     activeLyricIndex={lyricsFollow.activeLyricIndex}
-                    activeWordIndex={lyricsFollow.activeWordIndex}
                     activeLyricRef={activeLyricRef}
                     audioRef={audioRef}
                     lyricsContainerRef={lyricsContainerRef}

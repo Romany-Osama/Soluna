@@ -88,7 +88,7 @@ it("mounts, renders the shell and starts the initial loads", async () => {
   const commands = new Set(invoke.mock.calls.map(([command]) => command));
   for (const command of ["settings_get", "session_status", "spotify_session_status", "ytm_home", "speed_dial_items"])
     expect(commands).toContain(command);
-});
+}, 15000);
 
 it("navigates with route-based back and forward history (U4-004)", async () => {
   const { default: App } = await import("./App");

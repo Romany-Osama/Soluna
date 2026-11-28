@@ -339,7 +339,6 @@ export function ExpandedPlayer({
                 <LyricLines
                   lines={lyrics.data.lines}
                   activeLyricIndex={playerView.lyricsFollow.activeLyricIndex}
-                  activeWordIndex={playerView.lyricsFollow.activeWordIndex}
                   activeLyricRef={activeLyricRef}
                   audioRef={audioRef}
                   lyricsContainerRef={lyricsContainerRef}

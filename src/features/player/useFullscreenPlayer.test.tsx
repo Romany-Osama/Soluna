@@ -23,7 +23,7 @@ describe("useFullscreenPlayer", () => {
   it("enters fullscreen, then Escape leaves it", async () => {
     const { result } = renderHook(() => useFullscreenPlayer(true, layerState({ expandedPlayer: true })));
     await act(async () => {
-      result.current.toggle();
+      await result.current.toggle();
     });
     expect(result.current.view).toBe(true);
     act(() => {
@@ -35,7 +35,7 @@ describe("useFullscreenPlayer", () => {
   it("Escape does nothing when a menu sits above the player", async () => {
     const { result } = renderHook(() => useFullscreenPlayer(true, layerState({ expandedPlayer: true, menu: true })));
     await act(async () => {
-      result.current.toggle();
+      await result.current.toggle();
     });
     expect(result.current.view).toBe(true);
     let event: KeyboardEvent | undefined;
@@ -52,7 +52,7 @@ describe("useFullscreenPlayer", () => {
       { initialProps: { expanded: true } },
     );
     await act(async () => {
-      result.current.toggle();
+      await result.current.toggle();
     });
     expect(result.current.view).toBe(true);
     rerender({ expanded: false });
