@@ -2,7 +2,7 @@
 // lyric line's words light up left to right with a soft edge travelling
 // inside each word. Lines WITH word timings sweep on the real timings;
 // lines WITHOUT them sweep on estimated char-count shares (see
-// wordSweep.ts), so both cases share one mechanism. The sweep is white,
+// wordSweepMath.ts), so both cases share one mechanism. The sweep is white,
 // dim to bright; finished words stay bright, unsung words stay dim.
 //
 // The sweep runs on requestAnimationFrame reading the audio element's
@@ -18,7 +18,7 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import type { LyricLine } from "../../types";
-import { sweepGradient, wordFillProgress, wordTimingsForLine } from "./wordSweep";
+import { sweepGradient, wordFillProgress, wordTimingsForLine } from "./wordSweepMath";
 
 function applySweep(el: HTMLSpanElement, fill: number) {
   const gradient = sweepGradient(fill);
@@ -56,7 +56,7 @@ export function WordSweep({
   playbackSeconds,
 }: {
   line: LyricLine;
-  /** Start of the next line, or null for the last line (see wordSweep.ts). */
+  /** Start of the next line, or null for the last line (see wordSweepMath.ts). */
   lineEndMs: number | null;
   audioRef: RefObject<HTMLAudioElement | null>;
   /** Fallback position when the audio element is not mounted (tests). */
