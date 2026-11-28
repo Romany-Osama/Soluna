@@ -3,6 +3,7 @@ import type { LyricLine } from "../../types";
 import { GapRing } from "./GapRing";
 import { findLyricsGap } from "./lyricsGap";
 import { InstrumentalInterlude } from "./InstrumentalInterlude";
+import { WordSweep } from "./WordSweep";
 
 // Meld's LYRICS_PREVIEW_TIME: follow resumes 8s after the last manual
 // scroll input, so the lyrics jump back in sync on their own.
@@ -11,7 +12,6 @@ const RESYNC_DELAY_MS = 8000;
 export type LyricLinesProps = {
   lines: LyricLine[];
   activeLyricIndex: number;
-  activeWordIndex: number;
   activeLyricRef: RefObject<HTMLButtonElement | null>;
   audioRef: RefObject<HTMLAudioElement | null>;
   lyricsContainerRef: RefObject<HTMLDivElement | null>;
@@ -22,11 +22,12 @@ export type LyricLinesProps = {
 
 /**
  * The synced-lyrics list, shared by the lyrics panel and the full player so
- * both stay identical. The active line highlights word by word when the
- * provider sent word timings (Apple TTML via BetterLyrics/Paxsenix); lines
- * without word timings highlight as a whole, as before. Before the first
- * line starts, the intro gets the small instrumental animation instead of
- * an empty list.
+ * both stay identical. The active line sweeps word by word (Meld's SLIDE
+ * style, see WordSweep): a soft left-to-right edge inside each word, white
+ * dim to bright, on the provider's word timings when the line has them and
+ * on estimated char-count shares when it does not. Before the first line
+ * starts, the intro gets the small instrumental animation instead of an
+ * empty list.
  *
  * Once the user scrolls away, a floating Re-sync pill appears at the bottom
  * of the list (Meld's LyricsActionOverlay, same behaviour: it shows exactly
@@ -44,7 +45,6 @@ export type LyricLinesProps = {
 export function LyricLines({
   lines,
   activeLyricIndex,
-  activeWordIndex,
   activeLyricRef,
   audioRef,
   lyricsContainerRef,
@@ -95,7 +95,6 @@ export function LyricLines({
           // look fades inactive lines by distance (Meld's ladder). Before
           // the first line there is no active line to measure from.
           const distance = activeLyricIndex < 0 ? -1 : Math.min(Math.abs(index - activeLyricIndex), 3);
-          const words = line.words ?? [];
           return (
             <Fragment key={`${line.timeMs}-${index}`}>
               <button
@@ -112,25 +111,13 @@ export function LyricLines({
                   if (audioRef.current) audioRef.current.currentTime = line.timeMs / 1000;
                 }}
               >
-                {isActive && words.length > 0 ? (
-                  <span className="lyric-words">
-                    {words.map((word, wordIndex) => (
-                      <span key={`${word.timeMs}-${wordIndex}`}>
-                        {wordIndex > 0 ? " " : null}
-                        <span
-                          className={
-                            wordIndex < activeWordIndex
-                              ? "lyric-word sung"
-                              : wordIndex === activeWordIndex
-                                ? "lyric-word sung current"
-                                : "lyric-word"
-                          }
-                        >
-                          {word.text}
-                        </span>
-                      </span>
-                    ))}
-                  </span>
+                {isActive ? (
+                  <WordSweep
+                    line={line}
+                    lineEndMs={lines[index + 1]?.timeMs ?? null}
+                    audioRef={audioRef}
+                    playbackSeconds={playbackSeconds}
+                  />
                 ) : (
                   line.text
                 )}

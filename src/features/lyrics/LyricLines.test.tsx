@@ -30,7 +30,6 @@ function renderLines(props: Partial<Parameters<typeof LyricLines>[0]> = {}) {
     <LyricLines
       lines={lines}
       activeLyricIndex={0}
-      activeWordIndex={1}
       activeLyricRef={activeRef}
       audioRef={audioRef}
       lyricsContainerRef={containerRef}
@@ -42,23 +41,114 @@ function renderLines(props: Partial<Parameters<typeof LyricLines>[0]> = {}) {
   );
 }
 
-describe("LyricLines word-by-word highlight", () => {
-  it("marks sung words and the word under the playhead", () => {
+describe("LyricLines word sweep", () => {
+  it("sweeps inside the word under the playhead, finished words bright, unsung dim", () => {
+    // Line 0 "The club isn't": The 9730-9930, club 9930-10280, isn't
+    // 10280-12105. At 10.1s "The" is sung, "club" is 49% through (the
+    // soft edge sits inside it), "isn't" is still dim.
     renderLines();
-    const sung = document.querySelectorAll(".lyric-word.sung");
-    expect(sung.length).toBe(2);
-    expect(sung[0].textContent).toBe("The");
-    expect(sung[1].textContent).toBe("club");
-    expect(sung[1].classList.contains("current")).toBe(true);
-    const upcoming = screen.getByText("isn't");
-    expect(upcoming.classList.contains("sung")).toBe(false);
+    const the = screen.getByText("The");
+    const club = screen.getByText("club");
+    const isnt = screen.getByText("isn't");
+    expect(the.classList.contains("sung")).toBe(true);
+    expect(the.style.backgroundImage).toBe("");
+    expect(club.classList.contains("sung")).toBe(false);
+    expect(club.style.backgroundImage).toContain("linear-gradient(90deg, rgb(255, 255, 255)");
+    expect(club.style.backgroundImage).toContain("rgba(255, 255, 255, 0.55)");
+    expect(isnt.classList.contains("sung")).toBe(false);
+    expect(isnt.style.backgroundImage).toBe("");
   });
 
-  it("highlights whole lines without word timings", () => {
-    renderLines({ activeLyricIndex: 1, activeWordIndex: -1 });
-    const line = screen.getByText("So the bar is where I go");
-    expect(line.closest("button")?.classList.contains("active")).toBe(true);
-    expect(line.closest("button")?.querySelector(".lyric-word")).toBeNull();
+  it("renders the current word at full opacity so the gradient is the only dimming", () => {
+    // Regression: the current word kept the `.lyric-word` opacity 0.55,
+    // which multiplied the gradient's alpha — the bright end rendered
+    // 0.55 (same as unsung, never bright) and the dim end 0.30 (darker
+    // than unsung), so a word visibly dipped darker when it became
+    // current and only jumped to bright when finished. WordSweep must
+    // set the current word's element opacity to 1 while the gradient is
+    // applied. jsdom does not load App.css, so pin the two class rules
+    // here and assert the COMPUTED opacity — the value a browser renders.
+    const style = document.createElement("style");
+    style.textContent = ".lyric-word { opacity: 0.55; } .lyric-word.sung { opacity: 1; }";
+    document.head.appendChild(style);
+    try {
+      renderLines();
+      const the = screen.getByText("The");
+      const club = screen.getByText("club");
+      const isnt = screen.getByText("isn't");
+      // Finished word: bright via the class, no inline overrides.
+      expect(the.classList.contains("sung")).toBe(true);
+      expect(the.style.backgroundImage).toBe("");
+      expect(the.style.opacity).toBe("");
+      expect(getComputedStyle(the).opacity).toBe("1");
+      // Current word: gradient applied AND element opacity 1, so the
+      // bright end renders 1.0 (matching finished) and the dim end 0.55
+      // (matching unsung).
+      expect(club.classList.contains("sung")).toBe(false);
+      expect(club.style.backgroundImage).toContain("linear-gradient(90deg, rgb(255, 255, 255)");
+      expect(club.style.opacity).toBe("1");
+      expect(getComputedStyle(club).opacity).toBe("1");
+      // Unsung word: dim via the class, no inline overrides.
+      expect(isnt.classList.contains("sung")).toBe(false);
+      expect(isnt.style.backgroundImage).toBe("");
+      expect(isnt.style.opacity).toBe("");
+      expect(getComputedStyle(isnt).opacity).toBe("0.55");
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("sweeps a line-only payload on estimated char-count shares", () => {
+    // Line 1 "So the bar is where I go" has no word timings: it is the
+    // last line, so its words share 500ms each from 12105. At 13.5s "So"
+    // and "the" are sung and "bar" (13077-13661) is 72% through.
+    renderLines({ activeLyricIndex: 1, playbackSeconds: 13.5 });
+    const words = Array.from(document.querySelectorAll(".lyric-word"));
+    expect(words.map((w) => w.textContent)).toEqual(["So", "the", "bar", "is", "where", "I", "go"]);
+    expect(words[0].classList.contains("sung")).toBe(true);
+    expect(words[1].classList.contains("sung")).toBe(true);
+    expect(words[2].classList.contains("sung")).toBe(false);
+    expect((words[2] as HTMLElement).style.backgroundImage).toContain("linear-gradient(90deg, rgb(255, 255, 255)");
+    expect(words[3].classList.contains("sung")).toBe(false);
+    expect((words[3] as HTMLElement).style.backgroundImage).toBe("");
+  });
+
+  it("keeps a line-only payload fully dim before its first word starts", () => {
+    renderLines({ activeLyricIndex: 1, playbackSeconds: 10.1 });
+    const words = Array.from(document.querySelectorAll(".lyric-word"));
+    expect(words.length).toBe(7);
+    for (const word of words) {
+      expect(word.classList.contains("sung")).toBe(false);
+      expect((word as HTMLElement).style.backgroundImage).toBe("");
+    }
+  });
+
+  it("sweeps the design line inside 'rule' on the real timings", () => {
+    // "I used to rule the world", rule 13.909-15.173: at 14.55s the fill
+    // is ~51%, the same "ru|le" split as the recording's 24.5s frame.
+    const ruleLines: LyricsPayload["lines"] = [
+      {
+        timeMs: 12741,
+        text: "I used to rule the world",
+        words: [
+          { timeMs: 12741, endMs: 13055, text: "I" },
+          { timeMs: 13055, endMs: 13455, text: "used" },
+          { timeMs: 13455, endMs: 13909, text: "to" },
+          { timeMs: 13909, endMs: 15173, text: "rule" },
+          { timeMs: 15173, endMs: 15490, text: "the" },
+          { timeMs: 15490, endMs: 16514, text: "world" },
+        ],
+      },
+    ];
+    renderLines({ lines: ruleLines, activeLyricIndex: 0, playbackSeconds: 14.55 });
+    expect(screen.getByText("I").classList.contains("sung")).toBe(true);
+    expect(screen.getByText("used").classList.contains("sung")).toBe(true);
+    expect(screen.getByText("to").classList.contains("sung")).toBe(true);
+    const rule = screen.getByText("rule");
+    expect(rule.classList.contains("sung")).toBe(false);
+    expect(rule.style.backgroundImage).toContain("linear-gradient(90deg, rgb(255, 255, 255) 0%, rgb(255, 255, 255) 48");
+    expect(screen.getByText("the").classList.contains("sung")).toBe(false);
+    expect(screen.getByText("world").style.backgroundImage).toBe("");
   });
 
   it("shows the intro animation before the first line", () => {
@@ -94,7 +184,6 @@ function renderResync(
       <LyricLines
         lines={lines}
         activeLyricIndex={props.activeLyricIndex ?? 1}
-        activeWordIndex={-1}
         activeLyricRef={activeRef}
         audioRef={audioRef}
         lyricsContainerRef={containerRef}
@@ -186,7 +275,11 @@ describe("LyricLines re-sync button", () => {
   it("line click still seeks and re-enables follow", () => {
     const { audioRef } = renderResync({ initialEnabled: false, audioCurrentTime: 0 });
     expect(visiblePill()).not.toBeNull();
-    fireEvent.click(screen.getByText("So the bar is where I go"));
+    // Click the line's button directly: the line text is split into word
+    // spans now, so the whole line is not one text node anymore.
+    const buttons = document.querySelectorAll(".lyric-line");
+    expect(buttons.length).toBe(2);
+    fireEvent.click(buttons[1]);
     expect(audioRef.current.currentTime).toBeCloseTo(12.105);
     expect(visiblePill()).toBeNull();
   });
@@ -237,7 +330,6 @@ function renderGapLines(props: { playbackSeconds?: number; activeLyricIndex?: nu
     <LyricLines
       lines={gapLines}
       activeLyricIndex={props.activeLyricIndex ?? 2}
-      activeWordIndex={-1}
       activeLyricRef={activeRef}
       audioRef={audioRef}
       lyricsContainerRef={containerRef}

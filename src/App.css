@@ -1972,8 +1972,13 @@ h2 {
   height: clamp(42px, 3.5vh, 54px);
   font-size: clamp(24px, 2vh, 30px);
 }
-/* Word-by-word lyrics: words already sung light up; the word under the
-   playhead gets the accent. Lines without word timings highlight whole. */
+/* Word sweep (Meld's SLIDE style): the word under the playhead lights up
+   left to right with a soft white edge — the gradient is written by the
+   rAF loop in WordSweep, so the classes below only mark finished (sung)
+   and unsung words. WordSweep also sets the current word's opacity inline
+   to 1 while the gradient is applied: this 0.55 would otherwise multiply
+   the gradient's alpha and double-dim the word under the playhead.
+   Lines without word timings sweep the same way, on estimated shares. */
 .lyric-words {
   display: inline;
 }
@@ -1987,10 +1992,6 @@ h2 {
 .lyric-word.sung {
   color: #f4f5ff;
   opacity: 1;
-}
-.lyric-word.sung.current {
-  color: #8fd8ff;
-  text-shadow: 0 0 18px rgba(0, 210, 255, 0.45);
 }
 /* Instrumental interlude: floating notes over pulsing bars, pure CSS. */
 .lyrics-interlude {

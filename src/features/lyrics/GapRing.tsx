@@ -24,7 +24,7 @@ import {
   wavyArcPath,
 } from "./lyricsGap";
 
-const ARC_RGB = [76, 195, 255]; // #4cc3ff
+const ARC_RGB = [170, 179, 242]; // #aab3f2 (Soluna's UI accent)
 const TRACK_RGB = [238, 240, 255];
 const TRACK_ALPHA = 0.35;
 
@@ -86,7 +86,7 @@ export function GapRing({
           svg.setAttribute("data-phase", state.phase);
           arc.setAttribute(
             "stroke",
-            state.phase === "fading" ? mix(ARC_RGB, TRACK_RGB, state.fadeProgress) : "#4cc3ff",
+            state.phase === "fading" ? mix(ARC_RGB, TRACK_RGB, state.fadeProgress) : "#aab3f2",
           );
         }
       }
@@ -135,7 +135,7 @@ export function GapRing({
           strokeWidth={GAP_RING_TRACK_STROKE}
           strokeLinecap="round"
         />
-        <path ref={arcRef} d="" fill="none" stroke="#4cc3ff" strokeWidth={GAP_RING_STROKE} strokeLinecap="round" />
+        <path ref={arcRef} d="" fill="none" stroke="#aab3f2" strokeWidth={GAP_RING_STROKE} strokeLinecap="round" />
       </svg>
     </div>
   );

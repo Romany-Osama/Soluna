@@ -341,7 +341,17 @@ describe("GapRing", () => {
     const { svg, arc } = renderRing(21.6);
     expect(svg.getAttribute("data-fill")).toBe("1.00");
     expect(svg.getAttribute("data-phase")).toBe("fading");
-    expect(arc.getAttribute("stroke")).toBe("rgb(117, 206, 255)");
+    // Fade is 25% through: mix of the accent [170,179,242] and the
+    // track [238,240,255] at 0.25.
+    expect(arc.getAttribute("stroke")).toBe("rgb(187, 194, 245)");
+  });
+
+  it("paints the arc in Soluna's accent, not the old blue", () => {
+    // While filling the arc stroke is the accent #aab3f2 (periwinkle),
+    // the same colour as .primary-button and the nav active inset.
+    const { svg, arc } = renderRing(17);
+    expect(svg.getAttribute("data-phase")).toBe("filling");
+    expect(arc.getAttribute("stroke")).toBe("#aab3f2");
   });
 
   it("pushes the row to 72px over 200ms", () => {
