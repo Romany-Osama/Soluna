@@ -3318,7 +3318,7 @@ h2 {
 
 /* Rebuilt desktop layer geometry: preserve the palette while isolating scroll containers. */
 :root {
-  --soluna-topbar-height: 104px;
+  --soluna-topbar-height: 72px;
   --soluna-layer-gutter: clamp(12px, 2.2vw, 28px);
 }
 .detail-overlay {
