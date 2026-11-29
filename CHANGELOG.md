@@ -4,6 +4,16 @@ All notable changes are listed here. Soluna was called Meld Desktop up to 0.3.0.
 
 ## [Unreleased]
 
+## [0.5.2] — Soluna: blur strip, gap ring, word sweep and language check
+
+This is a pre-release in its testing phase.
+
+### Fixed
+- **Blur strip behind the expanded player (#77):** the top bar height is measured at runtime instead of a stale hardcoded 104px, so the blur behind the expanded player covers the whole header.
+- **Smooth gap ring, music-only gaps (#78):** the gap ring is a smooth two-piece ring (wavy coloured arc + dim perfect-circle track) that appears only on music-only gaps over 4 seconds, not on every line.
+- **Word sweep SLIDE-style (#79):** the word highlight is a left-to-right sweep inside each word with a soft edge, in white dim to bright, with the gap ring in Soluna accent #aab3f2; plus the Windows filename case fix (wordSweep.ts renamed to wordSweepMath.ts so the component resolves correctly on case-insensitive Windows).
+- **Wrong-language lyrics rejected on the cross-check (#80):** lyrics in the wrong language are rejected when the candidate is positively identified as English against a non-Latin reference, with lazy re-validation of saved lyrics, a verdict check on the plain fallback, and the same filter in the playback-cache fill and in downloads.
+
 ## [0.5.1] — Soluna: next-song prefetch, fullscreen queue fix, lyrics providers
 
 This is a pre-release: the in-app updater will not offer it until it is promoted. It gathers the fullscreen queue fix, the lyrics provider work and the next-song prefetch that landed after 0.5.0. The installer is not Authenticode-signed yet, so Windows SmartScreen may warn; downloads can be checked against `SHA256SUMS.txt`.
