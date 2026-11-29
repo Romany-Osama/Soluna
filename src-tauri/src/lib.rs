@@ -257,12 +257,15 @@ const SCHEMA_SQL: &str = "PRAGMA foreign_keys = ON;
 /// trusted: this build cannot know what its schema means.
 ///
 /// 1 is the first versioned schema: every `ALTER TABLE` in
-/// `MIGRATION_ADD_COLUMNS` applied (M10). Bump this when a future migration
-/// adds statements, and gate the new statements on the recorded version (see
+/// `MIGRATION_ADD_COLUMNS` applied (M10). 2 adds the `crosschecked`
+/// marker to `lyrics` and `lyrics_variants` (fix 4, lyrics language
+/// check: 0 = never cross-checked against the YouTube reference,
+/// 1 = validated). Bump this when a future migration adds statements,
+/// and gate the new statements on the recorded version (see
 /// `initialize_database`). The stamp is written only inside the migration
 /// transaction, only when migration actually runs — never best-effort, so a
 /// higher version written by a newer build is never downgraded.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// The tables — and the columns `initialize_database` cannot add — that a restored
 /// database must have (M7). Columns added later by `ALTER TABLE` in
@@ -498,6 +501,8 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE history ADD COLUMN play_time_ms INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE player_cache ADD COLUMN quality TEXT NOT NULL DEFAULT 'auto'",
     "ALTER TABLE player_cache ADD COLUMN artwork_path TEXT",
+    "ALTER TABLE lyrics ADD COLUMN crosschecked INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE lyrics_variants ADD COLUMN crosschecked INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// Reads the recorded schema version (`PRAGMA user_version`, 0 when never stamped).
@@ -6224,6 +6229,17 @@ const YOUTUBE_CROSSCHECK_ACCEPT_F1: f64 = 0.60;
 /// Reject bar: recall at most 0.45 — under half the candidate's words
 /// appear in the reference at all.
 const YOUTUBE_CROSSCHECK_REJECT_RECALL: f64 = 0.45;
+/// Minimum English function-word fraction for the language check in the
+/// dominant-script guard (fix 4): a disjoint-script candidate is only
+/// rejected as the wrong language when it is positively identified as
+/// English. Measured on the repo's own fixtures — real English lyrics
+/// score ~0.50 (VIVA_SYNCED 0.541, SHAPE_SYNCED 0.516), pinyin 0.021,
+/// romaji 0.083, Arabic 0.000 — so 0.20 sits 2.4x above the highest
+/// non-English measured and 2.5x below the lowest English measured.
+/// The calibration test pins these values so a tokenizer or stopword
+/// change that moves the gap fails loudly instead of silently shifting
+/// the bar.
+const YOUTUBE_CROSSCHECK_ENGLISH_FRACTION_MIN: f64 = 0.20;
 /// Minimum filtered tokens on each side for the main decision; below this
 /// the thin-evidence rule applies instead.
 const YOUTUBE_CROSSCHECK_MIN_TOKENS: usize = 10;
@@ -6506,6 +6522,13 @@ struct YoutubeCrosscheckScore {
     /// dominant-script guard in the verdict.
     cand_script_counts: [usize; YOUTUBE_CROSSCHECK_SCRIPT_CLASS_COUNT],
     ref_script_counts: [usize; YOUTUBE_CROSSCHECK_SCRIPT_CLASS_COUNT],
+    /// Fraction of the candidate's raw tokens that are English function
+    /// words (`YOUTUBE_CROSSCHECK_STOPWORDS`). Used only by the language
+    /// check in the dominant-script guard: a high fraction positively
+    /// identifies the candidate as English, which is what separates a
+    /// wrong-language candidate (FOR REAL) from pinyin/romaji, whose
+    /// only stopword hits are coincidental syllables.
+    cand_english_function_fraction: f64,
 }
 
 fn youtube_crosscheck_score(candidate: &str, reference: &str) -> YoutubeCrosscheckScore {
@@ -6585,6 +6608,15 @@ fn youtube_crosscheck_score(candidate: &str, reference: &str) -> YoutubeCrossche
         raw_matched,
         cand_script_counts: youtube_crosscheck_script_counts(&raw_cand),
         ref_script_counts: youtube_crosscheck_script_counts(&raw_ref),
+        cand_english_function_fraction: if raw_cand.is_empty() {
+            0.0
+        } else {
+            raw_cand
+                .iter()
+                .filter(|token| YOUTUBE_CROSSCHECK_STOPWORDS.contains(&token.as_str()))
+                .count() as f64
+                / raw_cand.len() as f64
+        },
     }
 }
 
@@ -6605,7 +6637,12 @@ fn youtube_crosscheck_score(candidate: &str, reference: &str) -> YoutubeCrossche
 /// Chinese reference ("yeah baby oh") does not make it Latin-dominant.
 /// A wrong-song pair in different dominant scripts therefore Defers
 /// instead of Rejecting — the guard's intended fail-safe tradeoff, the
-/// normal matcher decides. Residual edge, not fixed: within Japanese,
+/// normal matcher decides. Exception (fix 4): a candidate positively
+/// identified as English (function-word fraction at least
+/// `YOUTUBE_CROSSCHECK_ENGLISH_FRACTION_MIN`) with recall at most the
+/// reject bar Rejects — that is the wrong language, not a different
+/// script. Pinyin, romaji and romanized Arabic all score far below the
+/// fraction bar, so they keep deferring. Residual edge, not fixed: within Japanese,
 /// kanji-vs-kana for the same words share the CJK class, so the guard
 /// does not fire there — both sources use standard mixed orthography,
 /// so this is unlikely. Short cross-script pairs below the ≥ 10 floor
@@ -6627,6 +6664,21 @@ fn youtube_crosscheck_verdict(candidate: &str, reference: &str) -> YoutubeCrossc
             &score.ref_script_counts,
         )
     {
+        // Language check (fix 4): a disjoint-script candidate that is
+        // positively identified as English and shares essentially no
+        // content with the reference is the wrong language (FOR REAL:
+        // English LrcLib lyrics against Arabic YouTube text), so it
+        // Rejects. The recall condition is a second safety net — a
+        // bilingual song whose sides genuinely share content Defers —
+        // and the fraction bar is what keeps pinyin, romaji and
+        // romanized Arabic deferring: they score far below it.
+        // Everything else Defers, exactly as before.
+        if score.cand_tokens > 0
+            && score.cand_english_function_fraction >= YOUTUBE_CROSSCHECK_ENGLISH_FRACTION_MIN
+            && score.matched as f64 / score.cand_tokens as f64 <= YOUTUBE_CROSSCHECK_REJECT_RECALL
+        {
+            return YoutubeCrosscheckVerdict::Reject;
+        }
         return YoutubeCrosscheckVerdict::Defer;
     }
     if score.cand_tokens >= YOUTUBE_CROSSCHECK_MIN_TOKENS
@@ -6703,6 +6755,72 @@ async fn youtube_crosscheck_take_reference(
             None
         }
         Err(_) => None,
+    }
+}
+
+/// Drop the payloads the YouTube cross-check rejects against `reference`
+/// (wrong language or wrong song). Pure — no I/O — so it is unit-testable
+/// with an injected reference. Used by the cache-fill and download paths,
+/// which collect payloads unchecked and filter them before caching, so a
+/// wrong-language payload never becomes the primary cached entry.
+fn crosscheck_filter_lyrics_payloads(
+    results: Vec<LyricsPayload>,
+    reference: &str,
+) -> Vec<LyricsPayload> {
+    results
+        .into_iter()
+        .filter(|payload| {
+            youtube_crosscheck_verdict(&payload.text, reference) != YoutubeCrosscheckVerdict::Reject
+        })
+        .collect()
+}
+
+/// Outcome of re-validating one unvalidated cached lyrics row.
+enum LyricsCacheRevalidation {
+    /// Serve the cached text: the row was validated now, or there was no
+    /// reference to check against (serve as-is, unmarked).
+    Serve,
+    /// The row was rejected and deleted: fall through to the provider chain.
+    FallThrough,
+}
+
+/// Re-validate one unvalidated cached lyrics row against the plain
+/// YouTube reference (`None` when there is none — offline, no video id,
+/// or the fetch failed). The reference is injected so tests can drive
+/// this without the network. On `Reject` the primary row and its
+/// same-provider variant are deleted (the variant holds the same wrong
+/// text; other providers' variants stay); on `Accept`/`Defer` the row is
+/// marked validated; with no reference the row is served as-is,
+/// unmarked, so it is re-checked on the next online read.
+fn revalidate_cached_lyrics(
+    db: &Connection,
+    cache_id: &str,
+    provider: &str,
+    text: &str,
+    reference: Option<&str>,
+) -> Result<LyricsCacheRevalidation, String> {
+    let Some(reference) = reference else {
+        return Ok(LyricsCacheRevalidation::Serve);
+    };
+    match youtube_crosscheck_verdict(text, reference) {
+        YoutubeCrosscheckVerdict::Reject => {
+            db.execute("DELETE FROM lyrics WHERE song_id = ?1", params![cache_id])
+                .map_err(|error| format!("lyrics cache delete failed: {error}"))?;
+            db.execute(
+                "DELETE FROM lyrics_variants WHERE song_id = ?1 AND provider = ?2",
+                params![cache_id, provider],
+            )
+            .map_err(|error| format!("lyrics variant delete failed: {error}"))?;
+            Ok(LyricsCacheRevalidation::FallThrough)
+        }
+        YoutubeCrosscheckVerdict::Accept | YoutubeCrosscheckVerdict::Defer => {
+            db.execute(
+                "UPDATE lyrics SET crosschecked = 1 WHERE song_id = ?1",
+                params![cache_id],
+            )
+            .map_err(|error| format!("lyrics cache validate failed: {error}"))?;
+            Ok(LyricsCacheRevalidation::Serve)
+        }
     }
 }
 
@@ -7663,6 +7781,16 @@ async fn fetch_all_enabled_lyrics(
     // The first payload becomes the primary cached entry: prefer a
     // word-synced one so the cache matches the on-demand second pass.
     prefer_word_synced_first(&mut results);
+    // Language check (fix 4): cross-check the collected payloads
+    // against the plain YouTube reference and drop the ones it rejects
+    // (wrong language or wrong song), so a downloaded song's cached
+    // lyrics are not a wrong-language row. Best-effort — with no
+    // reference the payloads are cached unchecked, exactly as before,
+    // and the lazy re-validation on read catches them later.
+    let mut reference_task = youtube_crosscheck_reference_task(video_id, state);
+    if let Some(reference) = youtube_crosscheck_take_reference(&mut reference_task).await {
+        results = crosscheck_filter_lyrics_payloads(results, &reference);
+    }
     Ok(results)
 }
 
@@ -7712,6 +7840,26 @@ async fn fetch_all_enabled_lyrics_for_cache(
         }
     }
     prefer_word_synced_first(&mut results);
+    // Language check (fix 4): cross-check the collected payloads
+    // against the plain YouTube reference and drop the ones it rejects
+    // (wrong language or wrong song), so the fill never writes a wrong
+    // row. One reference fetch per fill, best-effort and bounded (the
+    // 1000 ms wait, never the 12 s provider timeout): on timeout,
+    // failure, or no visitor data the payloads are cached unchecked,
+    // exactly as before, and the lazy re-validation on read catches
+    // them later. If every payload rejects, the result is empty and
+    // `cache_fetched_lyrics` stores nothing, so the primary row keeps
+    // its previous value.
+    if let (Some(video_id), Some((visitor_data, session))) = (video_id, youtube) {
+        if let Ok(Some(reference)) = timeout(
+            YOUTUBE_CROSSCHECK_WAIT,
+            youtube_plain_lyrics_fetch_with_session(video_id, visitor_data, session),
+        )
+        .await
+        {
+            results = crosscheck_filter_lyrics_payloads(results, &reference);
+        }
+    }
     results
 }
 
@@ -7770,36 +7918,67 @@ async fn fetch_lyrics_inner(
         cleaned_artist.to_lowercase()
     );
     if use_cache {
-        if let Some(cached) = {
+        let cached = {
             let db = state.db.lock().map_err(|_| "database state poisoned")?;
             db.query_row(
-                "SELECT provider, text, synced FROM lyrics WHERE song_id = ?1",
+                "SELECT provider, text, synced, crosschecked FROM lyrics WHERE song_id = ?1",
                 params![cache_id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("lyrics cache read failed: {e}"))?
-        } {
-            let text = filter_lyrics_credit_lines(&cached.1);
-            return Ok(LyricsPayload {
-                lines: if cached.2 != 0 {
-                    parse_lyric_lines(&text)
-                } else {
-                    Vec::new()
-                },
-                provider: cached.0,
-                text,
-                synced: cached.2 != 0,
-                matched_title: cleaned_title,
-                matched_artist: cleaned_artist,
-                instrumental: false,
-            });
+        };
+        if let Some(cached) = cached {
+            // Language check (fix 4): a cached row that has never been
+            // cross-checked is re-validated against the plain YouTube
+            // reference before it is served. A row already validated
+            // (`crosschecked = 1`) is served immediately, with no
+            // network. A rejected row is deleted and the provider chain
+            // below runs instead; with no reference the row is served
+            // as-is, unmarked, so it is re-checked on the next online
+            // read.
+            let mut serve = true;
+            if cached.3 == 0 {
+                let mut reference_task = youtube_crosscheck_reference_task(id.as_deref(), &state);
+                let reference = youtube_crosscheck_take_reference(&mut reference_task).await;
+                let revalidated = {
+                    let db = state.db.lock().map_err(|_| "database state poisoned")?;
+                    revalidate_cached_lyrics(
+                        &db,
+                        &cache_id,
+                        &cached.0,
+                        &cached.1,
+                        reference.as_deref(),
+                    )?
+                };
+                serve = !matches!(revalidated, LyricsCacheRevalidation::FallThrough);
+            }
+            if serve {
+                let text = filter_lyrics_credit_lines(&cached.1);
+                return Ok(LyricsPayload {
+                    lines: if cached.2 != 0 {
+                        parse_lyric_lines(&text)
+                    } else {
+                        Vec::new()
+                    },
+                    provider: cached.0,
+                    text,
+                    synced: cached.2 != 0,
+                    matched_title: cleaned_title,
+                    matched_artist: cleaned_artist,
+                    instrumental: false,
+                });
+            }
+            // Wrong-language row deleted above: fall through to the
+            // provider chain, which re-fetches and cross-checks the
+            // fresh candidates under the new rule.
         }
     }
     let album_name = album
@@ -7900,6 +8079,19 @@ async fn fetch_lyrics_inner(
         }
     }
     if let Some(payload) = plain_fallback {
+        // Language check (fix 4): a plain fallback is cross-checked
+        // like a synced settle. A rejected last-resort plain becomes
+        // "unavailable" — no lyrics beats wrong lyrics. A plain
+        // candidate from the YouTube provider itself can never reject
+        // here (it is the reference, recall 1.0). With no reference the
+        // fallback is cached exactly as before.
+        if let Some(reference) = youtube_crosscheck_take_reference(&mut reference_task).await {
+            if youtube_crosscheck_verdict(&payload.text, &reference)
+                == YoutubeCrosscheckVerdict::Reject
+            {
+                return Err("Lyrics unavailable from enabled Soluna providers".to_owned());
+            }
+        }
         let db = state.db.lock().map_err(|_| "database state poisoned")?;
         cache_lyrics_payload(&db, &cache_id, &payload)?;
         return Ok(payload);
@@ -12010,6 +12202,184 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Fix 4: a genuinely old (version-0) database with saved lyrics
+    /// upgrades cleanly to version 2 — nothing is lost, and the saved
+    /// lyrics stay readable through the normal cache path. The old
+    /// schema here is the real old shape (no `crosschecked` column);
+    /// the migration adds it, and the migrated rows read back with
+    /// `crosschecked = 0` (unvalidated until the first re-validation
+    /// read), their text intact.
+    #[test]
+    fn migration_v0_upgrades_lyrics_and_keeps_rows() {
+        let dir = m6_test_dir("fix4-migration-v0-lyrics");
+        let path = dir.join("soluna.sqlite3");
+        let cache_id = "lyrics:tamally maak:amr diab";
+        {
+            let old = Connection::open(&path).expect("old db");
+            old.execute_batch(
+                "CREATE TABLE songs (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, saved_at INTEGER NOT NULL);
+                 CREATE TABLE lyrics (song_id TEXT PRIMARY KEY, provider TEXT NOT NULL, text TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0, fetched_at INTEGER NOT NULL);
+                 CREATE TABLE lyrics_variants (song_id TEXT NOT NULL, provider TEXT NOT NULL, text TEXT NOT NULL, synced INTEGER NOT NULL DEFAULT 0, matched_title TEXT NOT NULL DEFAULT '', matched_artist TEXT NOT NULL DEFAULT '', fetched_at INTEGER NOT NULL, PRIMARY KEY (song_id, provider));
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO songs (id, title, kind, saved_at) VALUES ('s1', 'Tamally Maak', 'song', 1700000000000);
+                 INSERT INTO lyrics (song_id, provider, text, synced, fetched_at) VALUES ('lyrics:tamally maak:amr diab', 'LrcLib', '[00:45.55] seed', 1, 1700000000);",
+            )
+            .expect("old schema");
+            old.execute(
+                "INSERT INTO lyrics_variants (song_id, provider, text, synced, matched_title, matched_artist, fetched_at) VALUES (?1, 'LrcLib', ?2, 1, 'Tamally Maak', 'Amr Diab', 1700000000)",
+                params![cache_id, TAMALLY_SYNCED],
+            )
+            .expect("old variant");
+            old.execute(
+                "INSERT INTO lyrics_variants (song_id, provider, text, synced, matched_title, matched_artist, fetched_at) VALUES (?1, 'BetterLyrics', ?2, 1, 'Tamally Maak', 'Amr Diab', 1700000000)",
+                params![cache_id, TAMALLY_SYNCED],
+            )
+            .expect("old variant 2");
+            // The primary row holds the same text as its variant.
+            old.execute(
+                "UPDATE lyrics SET text = ?1 WHERE song_id = ?2",
+                params![TAMALLY_SYNCED, cache_id],
+            )
+            .expect("old primary text");
+            assert_eq!(
+                schema_user_version(&old).expect("version"),
+                0,
+                "premise: version 0"
+            );
+        }
+
+        let store = MemKeyStore(Mutex::new(None));
+        let db = Connection::open(&path).expect("open for migration");
+        initialize_database(&db, &store).expect("migration");
+        assert_eq!(schema_user_version(&db).expect("version"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 2, "premise: this build migrates to 2");
+        assert!(
+            has_column(&db, "lyrics", "crosschecked"),
+            "lyrics.crosschecked added"
+        );
+        assert!(
+            has_column(&db, "lyrics_variants", "crosschecked"),
+            "lyrics_variants.crosschecked added"
+        );
+        // Nothing lost: every row survives, with its text intact.
+        let counts: (i64, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM songs), (SELECT COUNT(*) FROM lyrics), (SELECT COUNT(*) FROM lyrics_variants)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("counts");
+        assert_eq!(
+            counts,
+            (1, 1, 2),
+            "songs, lyrics and variants all preserved"
+        );
+        // Saved lyrics stay readable through the normal cache path
+        // (the same SELECT `fetch_lyrics_inner` uses), unvalidated.
+        let cached: (String, String, i64, i64) = db
+            .query_row(
+                "SELECT provider, text, synced, crosschecked FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("cached lyrics readable");
+        assert_eq!(cached.0, "LrcLib");
+        assert_eq!(cached.1, TAMALLY_SYNCED, "lyrics text intact");
+        assert_eq!(cached.2, 1);
+        assert_eq!(cached.3, 0, "migrated rows start unvalidated");
+        assert_eq!(
+            db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                .expect("integrity"),
+            "ok"
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Fix 4: a version-1 database (the current schema, stamped 1, with
+    /// saved lyrics but no `crosschecked` column) upgrades cleanly to
+    /// version 2 — nothing is lost, and the saved lyrics stay readable
+    /// through the normal cache path.
+    #[test]
+    fn migration_v1_upgrades_lyrics_and_keeps_rows() {
+        let dir = m6_test_dir("fix4-migration-v1-lyrics");
+        let path = dir.join("soluna.sqlite3");
+        let cache_id = "lyrics:tamally maak:amr diab";
+        {
+            let db = Connection::open(&path).expect("v1 db");
+            db.execute_batch(SCHEMA_SQL).expect("schema");
+            db.execute_batch("PRAGMA user_version = 1;")
+                .expect("stamp v1");
+            assert!(
+                !has_column(&db, "lyrics", "crosschecked"),
+                "premise: v1 has no crosschecked column"
+            );
+            db.execute(
+                "INSERT INTO songs (id, title, kind, saved_at) VALUES ('s1', 'Tamally Maak', 'song', 1700000000000)",
+                [],
+            )
+            .expect("v1 song");
+            db.execute(
+                "INSERT INTO lyrics (song_id, provider, text, synced, fetched_at) VALUES (?1, 'LrcLib', ?2, 1, 1700000000)",
+                params![cache_id, TAMALLY_SYNCED],
+            )
+            .expect("v1 lyrics");
+            db.execute(
+                "INSERT INTO lyrics_variants (song_id, provider, text, synced, matched_title, matched_artist, fetched_at) VALUES (?1, 'BetterLyrics', ?2, 1, 'Tamally Maak', 'Amr Diab', 1700000000)",
+                params![cache_id, TAMALLY_SYNCED],
+            )
+            .expect("v1 variant");
+            assert_eq!(
+                schema_user_version(&db).expect("version"),
+                1,
+                "premise: version 1"
+            );
+        }
+
+        let store = MemKeyStore(Mutex::new(None));
+        let db = Connection::open(&path).expect("open for migration");
+        initialize_database(&db, &store).expect("migration");
+        assert_eq!(schema_user_version(&db).expect("version"), SCHEMA_VERSION);
+        assert!(
+            has_column(&db, "lyrics", "crosschecked"),
+            "lyrics.crosschecked added"
+        );
+        assert!(
+            has_column(&db, "lyrics_variants", "crosschecked"),
+            "lyrics_variants.crosschecked added"
+        );
+        let counts: (i64, i64, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM songs), (SELECT COUNT(*) FROM lyrics), (SELECT COUNT(*) FROM lyrics_variants)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("counts");
+        assert_eq!(
+            counts,
+            (1, 1, 1),
+            "songs, lyrics and variants all preserved"
+        );
+        let cached: (String, String, i64, i64) = db
+            .query_row(
+                "SELECT provider, text, synced, crosschecked FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("cached lyrics readable");
+        assert_eq!(cached.0, "LrcLib");
+        assert_eq!(cached.1, TAMALLY_SYNCED, "lyrics text intact");
+        assert_eq!(cached.2, 1);
+        assert_eq!(cached.3, 0, "migrated rows start unvalidated");
+        assert_eq!(
+            db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                .expect("integrity"),
+            "ok"
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// M10: the expected duplicate-column re-run is swallowed; a genuine ALTER failure is not.
     #[test]
     fn migration_add_column_only_swallows_duplicate_column() {
@@ -15296,6 +15666,212 @@ I'm in love with the shape of you";
             YoutubeCrosscheckVerdict::Accept
         );
     }
+
+    // --- Fix 4: lyrics language check (start) ---
+
+    #[test]
+    fn youtube_crosscheck_verdict_rejects_english_candidate_against_non_latin_reference() {
+        // Fix 4 (FOR REAL): an English candidate against an Arabic
+        // reference is the wrong language, not a different script — it
+        // Rejects. Before the fix this Deferred (disjoint dominant
+        // scripts), so the English text settled and was cached.
+        // (Different songs, but the verdict is about language mismatch,
+        // and the shape — Latin candidate, Arabic reference, zero shared
+        // content tokens, English fraction ~0.54 — is exactly FOR REAL's.)
+        assert_eq!(
+            youtube_crosscheck_verdict(VIVA_SYNCED, TAMALLY_YOUTUBE),
+            YoutubeCrosscheckVerdict::Reject
+        );
+        // The reverse direction still Defers: an Arabic candidate is not
+        // positively identified as English, so the guard keeps deferring.
+        assert_eq!(
+            youtube_crosscheck_verdict(TAMALLY_SYNCED, VIVA_YOUTUBE),
+            YoutubeCrosscheckVerdict::Defer
+        );
+    }
+
+    #[test]
+    fn youtube_crosscheck_english_function_fraction_calibration() {
+        // Fix 4: the English-fraction bar (0.20) sits in a wide gap
+        // between real English lyrics (~0.50) and pinyin/romaji
+        // (<= 0.083). Pin the measured values so a tokenizer or
+        // stopword change that moves the gap fails loudly instead of
+        // silently shifting the threshold.
+        let viva = youtube_crosscheck_score(VIVA_SYNCED, VIVA_YOUTUBE);
+        let shape = youtube_crosscheck_score(SHAPE_SYNCED, SHAPE_YOUTUBE);
+        let pinyin = youtube_crosscheck_score(TONG_HUA_PINYIN, TONG_HUA_CHARS);
+        let romaji = youtube_crosscheck_score(
+            "sakura sakura yayoi no sora wa miwatasu kagiri kasumi ka kumo ka",
+            "さくら さくら やよいの そら は 見渡す 限り かすみ か くも か yeah baby",
+        );
+        assert!(
+            (viva.cand_english_function_fraction - 0.541).abs() < 0.01,
+            "VIVA fraction: {}",
+            viva.cand_english_function_fraction
+        );
+        assert!(
+            (shape.cand_english_function_fraction - 0.516).abs() < 0.01,
+            "SHAPE fraction: {}",
+            shape.cand_english_function_fraction
+        );
+        assert!(
+            (pinyin.cand_english_function_fraction - 0.021).abs() < 0.01,
+            "pinyin fraction: {}",
+            pinyin.cand_english_function_fraction
+        );
+        assert!(
+            romaji.cand_english_function_fraction < 0.10,
+            "romaji fraction: {}",
+            romaji.cand_english_function_fraction
+        );
+        // The ordering the threshold depends on: pinyin and romaji sit
+        // below 0.10, real English sits above 0.20.
+        assert!(pinyin.cand_english_function_fraction < 0.10);
+        assert!(romaji.cand_english_function_fraction < 0.10);
+        assert!(viva.cand_english_function_fraction > 0.20);
+        assert!(shape.cand_english_function_fraction > 0.20);
+    }
+
+    /// A payload for the filter/re-validation tests. The verdict only
+    /// reads `text`; the rest is filler.
+    fn fix4_payload(provider: &str, text: &str) -> LyricsPayload {
+        LyricsPayload {
+            lines: Vec::new(),
+            provider: provider.to_owned(),
+            text: text.to_owned(),
+            synced: true,
+            matched_title: "Song".to_owned(),
+            matched_artist: "Artist".to_owned(),
+            instrumental: false,
+        }
+    }
+
+    #[test]
+    fn crosscheck_filter_drops_wrong_language_payloads() {
+        // Fix 4: a wrong-language first payload and a correct second
+        // payload — the correct one must become the primary (results[0]).
+        let wrong = fix4_payload("LrcLib", VIVA_SYNCED);
+        let correct = fix4_payload("BetterLyrics", TAMALLY_SYNCED);
+        let filtered = crosscheck_filter_lyrics_payloads(vec![wrong, correct], TAMALLY_YOUTUBE);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].provider, "BetterLyrics");
+        // All-reject: nothing survives, so the caller caches nothing and
+        // the existing primary row is left alone.
+        let all_wrong = crosscheck_filter_lyrics_payloads(
+            vec![fix4_payload("LrcLib", VIVA_SYNCED)],
+            TAMALLY_YOUTUBE,
+        );
+        assert!(all_wrong.is_empty());
+        // A correct pair is untouched.
+        let kept = crosscheck_filter_lyrics_payloads(
+            vec![fix4_payload("LrcLib", TAMALLY_SYNCED)],
+            TAMALLY_YOUTUBE,
+        );
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn cached_lyrics_revalidation_rejects_wrong_language_row() {
+        // Fix 4: an unvalidated English row whose reference is Arabic
+        // (the FOR REAL shape) is deleted on read and the caller must
+        // fall through to the chain. The same-provider variant holds
+        // the same wrong text, so it goes too; another provider's
+        // variant stays.
+        let db = cache_test_db();
+        let cache_id = "lyrics:tamally maak:amr diab";
+        cache_lyrics_payload(&db, cache_id, &fix4_payload("LrcLib", VIVA_SYNCED)).unwrap();
+        cache_lyrics_variant(&db, cache_id, &fix4_payload("BetterLyrics", TAMALLY_SYNCED)).unwrap();
+        let outcome =
+            revalidate_cached_lyrics(&db, cache_id, "LrcLib", VIVA_SYNCED, Some(TAMALLY_YOUTUBE))
+                .unwrap();
+        assert!(matches!(outcome, LyricsCacheRevalidation::FallThrough));
+        let primary: Option<String> = db
+            .query_row(
+                "SELECT text FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(primary, None, "wrong-language primary row is deleted");
+        let variants: Vec<String> = {
+            let mut stmt = db
+                .prepare("SELECT provider FROM lyrics_variants WHERE song_id = ?1")
+                .unwrap();
+            stmt.query_map(params![cache_id], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            variants,
+            vec!["BetterLyrics"],
+            "only the wrong provider's variant goes"
+        );
+    }
+
+    #[test]
+    fn cached_lyrics_revalidation_marks_validated_row() {
+        // Fix 4: a correct row (Arabic candidate, Arabic reference)
+        // is marked validated and served — it is never re-checked again.
+        let db = cache_test_db();
+        let cache_id = "lyrics:tamally maak:amr diab";
+        cache_lyrics_payload(&db, cache_id, &fix4_payload("LrcLib", TAMALLY_SYNCED)).unwrap();
+        let outcome = revalidate_cached_lyrics(
+            &db,
+            cache_id,
+            "LrcLib",
+            TAMALLY_SYNCED,
+            Some(TAMALLY_YOUTUBE),
+        )
+        .unwrap();
+        assert!(matches!(outcome, LyricsCacheRevalidation::Serve));
+        let crosschecked: i64 = db
+            .query_row(
+                "SELECT crosschecked FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(crosschecked, 1, "validated row is marked");
+        let text: String = db
+            .query_row(
+                "SELECT text FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, TAMALLY_SYNCED);
+    }
+
+    #[test]
+    fn cached_lyrics_revalidation_serves_without_reference_unmarked() {
+        // Fix 4: with no reference (offline) the row is served as-is,
+        // unmarked, so it is re-checked on the next online read.
+        let db = cache_test_db();
+        let cache_id = "lyrics:tamally maak:amr diab";
+        cache_lyrics_payload(&db, cache_id, &fix4_payload("LrcLib", VIVA_SYNCED)).unwrap();
+        let outcome = revalidate_cached_lyrics(&db, cache_id, "LrcLib", VIVA_SYNCED, None).unwrap();
+        assert!(matches!(outcome, LyricsCacheRevalidation::Serve));
+        let crosschecked: i64 = db
+            .query_row(
+                "SELECT crosschecked FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(crosschecked, 0, "unvalidated row stays unmarked offline");
+        let text: String = db
+            .query_row(
+                "SELECT text FROM lyrics WHERE song_id = ?1",
+                params![cache_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, VIVA_SYNCED);
+    }
+
+    // --- Fix 4: lyrics language check (end) ---
 
     // --- PR E: YouTube cross-check (end) ---
 
