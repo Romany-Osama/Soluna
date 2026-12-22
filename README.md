@@ -80,6 +80,29 @@ This project is an active independent desktop adaptation. It follows the user-fa
 
 Soluna is distributed under the [GNU General Public License v3.0](LICENSE). The project was developed as an independent desktop adaptation using the publicly available [Meld/Metrolist project](https://github.com/FrancescoGrazioso/Meld) as a behavioral and design reference. The upstream project remains credited here in accordance with its license and attribution requirements. This repository contains the Windows desktop code only.
 
+## Code signing policy
+
+Soluna is applying for free code signing through SignPath Foundation. Once that application is approved, Windows releases will be signed through SignPath, with the certificate issued by SignPath Foundation. Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+The installer and the portable executable in each Windows release are built automatically by GitHub Actions from the source code in this repository, and every signing request will be approved manually by the approver named below.
+
+**Team roles**
+
+- Authors, trusted to modify the source code in this repository: Romany Osama
+- Reviewers, review changes proposed by people who are not committers: Romany Osama
+- Approvers, approve each code signing request: Romany Osama
+
+**Privacy policy**
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Soluna has no analytics or telemetry and sends no data to its developer. It connects only to the services you choose to use:
+
+- YouTube Music and Spotify, using your own account session, which is stored locally on your machine.
+- Lyrics providers, which receive the title and artist of the song you are playing so they can return lyrics.
+
+Those services have their own privacy policies, which apply to your use of them through Soluna.
+
 ## Feedback
 
 If you find a problem, include the Windows version, the Soluna release, the screen where it happened, and the exact action that caused it. Please do not include passwords, cookies, account tokens, or private session data in an issue.
